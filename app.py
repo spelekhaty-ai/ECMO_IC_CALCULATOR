@@ -70,7 +70,7 @@ sel_col, btn_col = st.columns([4, 1])
 with sel_col:
     method = st.selectbox(
         "**Select Calculation Method:**",
-        ["Capnography/dual-calorimeter", "EPER", "MEEP (Physiome 0149)"],
+        ["Capnography/dual-calorimeter", "EPER", "MEEP"],
         on_change=reset_fields,
     )
 with btn_col:
