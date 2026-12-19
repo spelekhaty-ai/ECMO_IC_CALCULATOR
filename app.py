@@ -1,13 +1,67 @@
+import math
 import streamlit as st
-    
+
 st.set_page_config(page_title="ECMO Metabolic Calculator", layout="wide")
 st.title("Metabolic Energy Expenditure Calculator")
 st.subheader("Specialized Indirect Calorimetry in ECMO Tool")
 
+
+# --- Supporting code for MEEP protocol calculations ---
+def physiome_0149_contents(
+    po2: float,
+    pco2: float,
+    ph: float,
+    hb_g_dl: float,
+    temp_c: float = 37.0,
+    hct_frac: float = None,
+    dpg_mm: float = 4.65,
+):
+    """
+    Whole-blood O2 and CO2 content (mL/dL) using the coupled Bohr-Haldane
+    model of Dash & Bassingthwaighte (Physiome Model 0149 / JSim).
+    """
+    if hct_frac is None:
+        hct_frac = min(max(hb_g_dl * 0.03, 0.10), 0.75)
+
+    T = temp_c
+    ph_rbc = ph - 0.18 if ph > 6.5 else ph
+
+    # --- 1. P50 shift (Bohr effect, CO2, 2,3-DPG, and Temperature) ---
+    p50_0 = 26.8
+    delta_pco2 = 0.0482 * (pco2 - 40.0) - 0.0000364 * ((pco2 - 40.0) ** 2)
+    delta_dpg = 0.0155 * (dpg_mm - 4.65)
+    delta_t = 0.058 * (T - 37.0)
+
+    p50 = (
+        p50_0
+        * (10.0 ** (0.48 * (7.4 - ph)))
+        * math.exp(delta_pco2 * 0.02 + delta_dpg + delta_t * 0.05)
+    )
+
+    # --- 2. Hemoglobin O2 Saturation (Hill equation, n = 2.7) ---
+    n_hill = 2.7
+    po2_eff = max(po2, 1e-6)
+    s_hbo2 = (po2_eff ** n_hill) / ((po2_eff ** n_hill) + (p50 ** n_hill))
+
+    # --- 3. Total Whole-Blood O2 Content (mL O2 / dL blood) ---
+    co2_dissolved_ml_dl = po2 * (0.0031 - 0.00003 * (T - 37.0))
+    c_o2_ml_dl = (1.34 * hb_g_dl * s_hbo2) + co2_dissolved_ml_dl
+
+    # --- 4. Total Whole-Blood CO2 Content (mL CO2 / dL blood) ---
+    pk_prime = 6.086 + 0.042 * (7.4 - ph) + (38.0 - T) * (0.00472 + 0.00139 * (7.4 - ph))
+    s_co2_mm = 0.0307 + 0.00057 * (37.0 - T) + 0.00002 * ((37.0 - T) ** 2)
+    cp_co2_ml_dl = 2.226 * s_co2_mm * pco2 * (1.0 + (10.0 ** (ph - pk_prime)))
+
+    denom = (3.352 - 0.456 * s_hbo2) * (8.142 - ph)
+    c_co2_ml_dl = cp_co2_ml_dl * (1.0 - (0.0289 * hb_g_dl) / denom)
+
+    return c_o2_ml_dl, c_co2_ml_dl, s_hbo2 * 100.0
+
+
 # --- 1. METHOD SELECTION ---
 method = st.selectbox(
     "**Select Calculation Method:**",
-    ["Capnography/dual-calorimeter", "EPER", "MEEP-modified*"]
+    ["Capnography/dual-calorimeter", "EPER", "MEEP (Physiome 0149)"],
 )
 
 st.divider()
@@ -22,10 +76,10 @@ with col1:
 
 with col2:
     st.markdown(f"### {method} Parameters")
-    
-    # Initialize all potential variables
-    ecmo_vo2 = ecmo_vco2 = sweep_flow = fi_o2 = fe_co2 = 0.0
-    blood_flow = hb = hco3 = pre_s_o2 = pre_p_o2 = post_s_o2 = post_p_o2 = pre_pco2 = post_pco2 = 0.0
+
+    ecmo_vo2 = ecmo_vco2 = sweep_flow = fi_o2 = fe_co2 = None
+    blood_flow = hb = temp_c = hct_pct = None
+    pre_ph = pre_po2 = pre_pco2 = post_ph = post_po2 = post_pco2 = None
 
     if method == "Capnography/dual-calorimeter":
         ecmo_vo2 = st.number_input("ECMO-VO2 (mL/min)", value=None, placeholder=0.0)
@@ -36,64 +90,63 @@ with col2:
         fi_o2 = st.number_input("ECMO FiO2 (%)", value=None, placeholder=0.0)
         fe_co2 = st.number_input("ECMO FeCO2 (%)", value=None, placeholder=0.0)
 
-    elif method == "MEEP-modified*":
+    elif method == "MEEP (Physiome 0149)":
         sub_col1, sub_col2 = st.columns(2)
         with sub_col1:
-            blood_flow = st.number_input("ECMO blood flow (L/min)", value=None, placeholder=0.0)
-            hb = st.number_input("Hemoglobin (g/dL)", value=None, placeholder=0.0)
+            blood_flow = st.number_input("ECMO Blood Flow (L/min)", min_value=0.0, value=None, placeholder=3.5, step=0.1)
+            hb = st.number_input("Hemoglobin (g/dL)", min_value=1.0, value=None, placeholder=12.0, step=0.1)
         with sub_col2:
-            pre_s_o2 = st.number_input("Pre-circuit SvO2", value=None, placeholder=0.0)
-            pre_p_o2 = st.number_input("Pre-circuit PvO2", value=None, placeholder=0.0)
-            pre_pco2 = st.number_input("Pre-circuit PCO2", value=None, placeholder=0.0)
-            post_s_o2 = st.number_input("Post-circuit SaO2", value=None, placeholder=0.0)
-            post_p_o2 = st.number_input("Post-circuit PaO2", value=None, placeholder=0.0)
-            post_pco2 = st.number_input("Post-circuit PCO2", value=None, placeholder=0.0)
+            temp_c = st.number_input("Blood Temp (°C)", min_value=30.0, max_value=42.0, value=37.0, step=0.1)
+            hct_pct = st.number_input(
+                "Hematocrit (%) [optional]",
+                min_value=0.0,
+                max_value=75.0,
+                value=0.0,
+                step=0.5,
+                help="Leave 0 to auto-estimate as Hb × 3",
+            )
+
+        pre_col, post_col = st.columns(2)
+        with pre_col:
+            st.markdown("**Pre-Circuit (Venous)**")
+            pre_ph = st.number_input("Pre pH", min_value=6.80, max_value=7.80, value=None, placeholder=7.32, step=0.01)
+            pre_po2 = st.number_input("Pre PO2 (mmHg)", min_value=10.0, value=None, placeholder=40.0, step=1.0)
+            pre_pco2 = st.number_input("Pre PCO2 (mmHg)", min_value=10.0, value=None, placeholder=52.0, step=1.0)
+        with post_col:
+            st.markdown("**Post-Circuit (Oxygenated)**")
+            post_ph = st.number_input("Post pH", min_value=6.80, max_value=7.80, value=None, placeholder=7.42, step=0.01)
+            post_po2 = st.number_input("Post PO2 (mmHg)", min_value=10.0, value=None, placeholder=180.0, step=1.0)
+            post_pco2 = st.number_input("Post PCO2 (mmHg)", min_value=10.0, value=None, placeholder=40.0, step=1.0)
 
 st.divider()
 
 # --- 3. CALCULATION LOGIC ---
-final_ee = 0.0
-final_rq = 0.0
+meep_details = None
 
 try:
     if method == "Capnography/dual-calorimeter":
         total_vo2 = vo2 + ecmo_vo2
         total_vco2 = vco2 + ecmo_vco2
-        
+
     elif method == "EPER":
         calc_vo2 = (sweep_flow * 1000) * ((fi_o2 / 100) - ((fi_o2 / 100) - (fe_co2 / 100)))
         calc_vco2 = (sweep_flow * 1000) * (fe_co2 / 100)
         total_vo2 = vo2 + calc_vo2
         total_vco2 = vco2 + calc_vco2
 
-    elif method == "MEEP-modified*":
-        calc_vo2 = ((1.34 * hb * (post_s_o2 / 100) + (0.003 * post_p_o2)) - 
-                    (1.34 * hb * (pre_s_o2 / 100) + (0.003 * pre_p_o2))) * blood_flow 
-        # 1. Define the function at the top of your script
-        def get_co2_content(pco2, s_o2, hb):
-            """
-            Haldane-corrected CO2 content calculation.
-            Returns mL of CO2 per dL of blood.
-            """
-            # Plasma CO2 component (Dissolved CO2 + Bicarbonate)
-            # Using 0.0301 for solubility and assuming 24 for HCO3 if not measured
-            plasma_co2 = (0.0301 * pco2 + 24) * 2.226 
-        
-            # Haldane Effect component (Carbamino-hemoglobin)
-            # 0.0289 is the coefficient for the shift in CO2 carrying capacity
-            haldane_term = 0.0289 * hb * (100 - s_o2) / 100
-        
-            return plasma_co2 + haldane_term
+    elif method == "MEEP (Physiome 0149)":
+        hct_frac = (hct_pct / 100.0) if hct_pct and hct_pct > 0 else None
+        pre_co2, pre_cco2, pre_so2_est = physiome_0149_contents(pre_po2, pre_pco2, pre_ph, hb, temp_c, hct_frac)
+        post_co2, post_cco2, post_so2_est = physiome_0149_contents(post_po2, post_pco2, post_ph, hb, temp_c, hct_frac)
 
-        # 2. Use the function in your main calculation block
-        pre_content = get_co2_content(pre_pco2, pre_s_o2, hb)
-        post_content = get_co2_content(post_pco2, post_s_o2, hb)
-
-        # 3. Final VCO2 in mL/min
-        # (Pre - Post) * flow * 10 (to convert L/min to dL/min)
-        calc_vco2 = (pre_content - post_content) * blood_flow * 10
+        calc_vo2 = (post_co2 - pre_co2) * blood_flow * 10.0
+        calc_vco2 = (pre_cco2 - post_cco2) * blood_flow * 10.0
         total_vo2 = vo2 + calc_vo2
         total_vco2 = vco2 + calc_vco2
+        meep_details = (
+            f"ECMO VO2: {calc_vo2:.1f} mL/min  |  ECMO VCO2: {calc_vco2:.1f} mL/min  |  "
+            f"Est. SO2 (Pre/Post): {pre_so2_est:.1f}% / {post_so2_est:.1f}%"
+        )
 
     # Global Weir and RQ formulas using method-specific totals
     final_ee = ((3.94 * total_vo2) + (1.11 * total_vco2)) * 1.44
@@ -105,46 +158,51 @@ try:
         st.metric("Energy Expenditure (kcal/day)", f"{final_ee:,.0f}")
     with res_col2:
         st.metric("Respiratory Quotient (RQ)", f"{final_rq:.2f}")
-    # --- 5. The "Conditional" Disclaimer (Appears only after calc) ---
-        st.divider()
-        st.info("""
+
+    if meep_details:
+        st.caption(meep_details)
+
+    st.divider()
+    st.info(
+        """
         **Clinical Interpretation of RQ:**
         In patients on ECMO, interpretation of RQ requires careful consideration of ventilator settings, ECMO sweep gas parameters, and overall clinical condition. RQ is unlikely to accurately reflect substrate utilization or feeding adequacy and must be interpreted with caution.
-        """)
-except Exception:
+        """
+    )
+except TypeError:
     st.info("Awaiting complete data entry for calculation.")
-       
 
-# --- 4. DISCLAIMER & REFERENCES ---
+
+# --- 5. DISCLAIMER & REFERENCES ---
 st.divider()
-st.warning("**Disclaimer:** This calculator is intended for educational purposes and to increase accessability to indirect calorimetry calculations in ECMO patients, it is not intended to diagnose or treat any condition or replace clinical judgement.")
+st.warning(
+    "**Disclaimer:** This calculator is intended for educational purposes and to increase accessibility to indirect calorimetry calculations in ECMO patients, it is not intended to diagnose or treat any condition or replace clinical judgement."
+)
 
-if method == "MEEP-modified*":
-    st.caption("*Note: The MEEP protocol is modified in this calculator to use the Fick and Douglas equations to allow for calculation of VO2 and VCO2 from blood gases without complex computational algorithms. However, this approach incorporates a simplification of the Haldane effect. The full computational model used by the MEEP protocol is available at Physio-Biome model 0149, but cannot be incorporated into this calculator.")
-
-# --- 5. REFERENCES ---
+# --- 6. REFERENCES ---
 st.divider()
-st.markdown("""
+st.markdown(
+    """
 **References:**
-* Wollersheim T, Frank S, Müller MC, et al. Measuring Energy Expenditure in extracorporeal lung support Patients (MEEP) - Protocol, feasibility and pilot trial. *Clin Nutr.* 2018;37(1):301-307. doi:10.1016/j.clnu.2017.01.001
-* Basnet A, Rout P. Calculating FICK Cardiac Output and Input. [Updated 2024 May 29]. In: StatPearls [Internet]. Treasure Island (FL): StatPearls Publishing; 2025 Jan-.
-* Mahutte CK, Jaffe MB, Sassoon CS, Wong DH. Cardiac output from carbon dioxide production and arterial and venous oximetry. *Crit Care Med.* 1991;19(10):1270-1277.
-* De Waele E, Jonckheer J, Pen JJ, et al. Energy expenditure of patients on ECMO: A prospective pilot study. *Acta Anaesthesiol Scand.* 2019;63(3):360-364.
-* Pelekhaty SL, Rector RP, Wu ZJ, et al. ECMO patient energy requirements: A descriptive, retrospective cohort study. *Nutr Clin Pract.* 2026;41(1):110-119. doi:10.1002/ncp.11330
-""")
+- Wollersheim T, Frank S, Müller MC, et al. Measuring Energy Expenditure in extracorporeal lung support Patients (MEEP) - Protocol, feasibility and pilot trial. *Clin Nutr.* 2018;37(1):301-307. doi:10.1016/j.clnu.2017.01.001
+- Basnet A, Rout P. Calculating FICK Cardiac Output and Input. [Updated 2024 May 29]. In: StatPearls [Internet]. Treasure Island (FL): StatPearls Publishing; 2025 Jan-.
+- Mahutte CK, Jaffe MB, Sassoon CS, Wong DH. Cardiac output from carbon dioxide production and arterial and venous oximetry. *Crit Care Med.* 1991;19(10):1270-1277.
+- De Waele E, Jonckheer J, Pen JJ, et al. Energy expenditure of patients on ECMO: A prospective pilot study. *Acta Anaesthesiol Scand.* 2019;63(3):360-364.
+- Pelekhaty SL, Rector RP, Wu ZJ, et al. ECMO patient energy requirements: A descriptive, retrospective cohort study. *Nutr Clin Pract.* 2026;41(1):110-119. doi:10.1002/ncp.11330
+"""
+)
 
-# --- 6. ATTRIBUTION & FEEDBACK ---
+# --- 7. ATTRIBUTION & FEEDBACK ---
 st.divider()
 st.markdown("**Created by S Pelekhaty MS, RDN**")
 st.caption("Published February 2026")
+st.caption("Updated December 2026")
 
-contact_email = "spelekhaty.lit@gmail.com" 
+contact_email = "spelekhaty.lit@gmail.com"
 subject = "Feedback on ECMO Metabolic Calculator"
 body = "Hi, I have a question/feedback regarding the calculator..."
 mail_link = f"mailto:{contact_email}?subject={subject}&body={body}"
 st.link_button("📧 Provide Feedback", mail_link)
 
 st.divider()
-
 st.caption("✨ Tool for clinical and educational use.")
-  
