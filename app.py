@@ -105,7 +105,7 @@ with col2:
         fi_o2 = st.number_input("ECMO FiO2 (%)", value=None, placeholder=0.0, key=f"fio2_{rid}")
         fe_co2 = st.number_input("ECMO FeCO2 (%)", value=None, placeholder=0.0, key=f"feco2_{rid}")
 
-    elif method == "MEEP (Physiome 0149)":
+    elif method == "MEEP":
         sub_col1, sub_col2 = st.columns(2)
         with sub_col1:
             blood_flow = st.number_input(
